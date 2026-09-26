@@ -70,30 +70,64 @@
     return null;
   }
 
+  var UNSAFE = new Set(["script", "foreignobject", "iframe"]);
+  var ANIMATIONS = new Set(["animate", "set", "animatemotion", "animatetransform"]);
+  var EXTERNAL_URL = /url\(\s*['"]?(?!#)[^)]*\)/gi;
+
   // Imported artwork is rendered inside the app, so strip anything that can
-  // run code or reach out: scripts, event handlers, javascript: links, and
-  // external references.
+  // run code or reach out: scripts, event handlers, javascript: links,
+  // external references, and markup that isn't SVG at all.
   function sanitize(root) {
-    root.querySelectorAll("script, foreignObject, iframe").forEach(function (el) {
-      el.remove();
+    // Comments, processing instructions and CDATA can smuggle markup that
+    // turns live when the artwork is serialized and parsed again.
+    var doc = root.ownerDocument;
+    var walker = doc.createTreeWalker(root, NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_PROCESSING_INSTRUCTION | NodeFilter.SHOW_CDATA_SECTION);
+    var odd = [];
+    while (walker.nextNode()) odd.push(walker.currentNode);
+    odd.forEach(function (node) {
+      if (node.nodeType === Node.CDATA_SECTION_NODE) node.replaceWith(doc.createTextNode(node.data));
+      else node.remove();
     });
+
+    Array.prototype.slice.call(root.querySelectorAll("*")).forEach(function (el) {
+      var tag = el.localName.toLowerCase();
+      if (
+        el.namespaceURI !== SVG_NS || UNSAFE.has(tag) ||
+        (ANIMATIONS.has(tag) && /href/i.test(el.getAttribute("attributeName") || ""))
+      ) {
+        el.remove();
+      }
+    });
+
     var all = [root].concat(Array.prototype.slice.call(root.querySelectorAll("*")));
     all.forEach(function (el) {
+      var embedsImages = el.localName === "image" || el.localName === "feImage";
       Array.prototype.slice.call(el.attributes).forEach(function (attr) {
-        var name = attr.name.toLowerCase();
+        var name = attr.localName.toLowerCase();
         var value = attr.value.trim().toLowerCase();
-        if (name.indexOf("on") === 0) el.removeAttribute(attr.name);
-        else if (
-          (name === "href" || name === "xlink:href" || name === "src") &&
-          value.charAt(0) !== "#" && value.indexOf("data:image/") !== 0
-        ) {
-          el.removeAttribute(attr.name);
+        if (name.indexOf("on") === 0 || name === "srcdoc") el.removeAttribute(attr.name);
+        else if (name === "href" || name === "src") {
+          if (value.charAt(0) !== "#" && !(embedsImages && value.indexOf("data:image/") === 0)) el.removeAttribute(attr.name);
+        } else if (/url\(/i.test(attr.value)) {
+          el.setAttribute(attr.name, attr.value.replace(EXTERNAL_URL, "none"));
         }
       });
     });
     root.querySelectorAll("style").forEach(function (style) {
-      style.textContent = style.textContent.replace(/@import[^;]*;?/gi, "").replace(/url\(\s*['"]?(?!#)[^)]*\)/gi, "none");
+      style.textContent = style.textContent.replace(/@import[^;]*;?/gi, "").replace(EXTERNAL_URL, "none");
     });
+  }
+
+  // CSS pixels per unit. Relative units (em, ex) aren't resolved.
+  var UNITS = { px: 1, pt: 4 / 3, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96 };
+
+  // A width/height/x/y attribute in user units; percentages resolve against `ref`.
+  function length(el, name, ref) {
+    var m = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(%|px|pt|pc|mm|cm|in)?\s*$/.exec(el.getAttribute(name) || "");
+    if (!m) return NaN;
+    var v = parseFloat(m[1]);
+    if (m[2] === "%") return ref > 0 ? (v / 100) * ref : NaN;
+    return v * UNITS[m[2] || "px"];
   }
 
   function parseViewBox(root) {
@@ -101,11 +135,8 @@
     if (parts.length === 4 && parts.every(isFinite) && parts[2] > 0 && parts[3] > 0) {
       return { x: parts[0], y: parts[1], w: parts[2], h: parts[3] };
     }
-    var w = parseFloat(root.getAttribute("width"));
-    var h = parseFloat(root.getAttribute("height"));
-    if (w > 0 && h > 0 && !/%/.test(root.getAttribute("width") + root.getAttribute("height"))) {
-      return { x: 0, y: 0, w: w, h: h };
-    }
+    var w = length(root, "width"), h = length(root, "height");
+    if (w > 0 && h > 0) return { x: 0, y: 0, w: w, h: h };
     return null;
   }
 
@@ -146,12 +177,26 @@
     return n + " " + (n === 1 ? one : many);
   }
 
-  function importSVG(text, name) {
+  function parseRoot(text) {
     var xml = new DOMParser().parseFromString(text, "image/svg+xml");
     var root = xml.documentElement;
-    if (!root || xml.getElementsByTagName("parsererror").length || root.localName !== "svg") {
-      throw new Error("That file isn't a valid SVG.");
-    }
+    var ok = root && !xml.getElementsByTagName("parsererror").length && root.localName === "svg" && root.namespaceURI === SVG_NS;
+    return ok ? root : null;
+  }
+
+  // SVG copied out of a web page often lacks the namespace declarations a
+  // standalone file needs (browsers add them for inline SVG).
+  function withNamespaces(text) {
+    return text.replace(/<svg\b[^>]*>/, function (tag) {
+      if (!/\sxmlns\s*=/.test(tag)) tag = tag.replace(/^<svg/, '<svg xmlns="' + SVG_NS + '"');
+      if (/\bxlink:/.test(text) && !/\sxmlns:xlink\s*=/.test(tag)) tag = tag.replace(/^<svg/, '<svg xmlns:xlink="' + XLINK_NS + '"');
+      return tag;
+    });
+  }
+
+  function importSVG(text, name) {
+    var root = parseRoot(text) || parseRoot(withNamespaces(text));
+    if (!root) throw new Error("That file isn't a valid SVG.");
     sanitize(root);
 
     // Attach off-screen so computed styles (including <style> classes) resolve.
@@ -167,7 +212,8 @@
     var skipped = { text: 0, image: 0, invisible: 0, strokeOnly: 0, clipped: 0 };
 
     // `useSize` carries a <use> element's width/height down to the <symbol> it instantiates.
-    function walk(el, matrix, depth, viaUse, opacity, useSize) {
+    // `vp` is the size of the nearest viewport, which percentages refer to.
+    function walk(el, matrix, depth, viaUse, opacity, useSize, vp) {
       if (depth > 50 || el.namespaceURI !== SVG_NS) return;
       var tag = el.localName;
       if (tag === "text") skipped.text++;
@@ -181,13 +227,20 @@
 
       var viewportBox = null;
       if (tag === "svg" && el !== live) {
-        var w = parseFloat(el.getAttribute("width")), h = parseFloat(el.getAttribute("height"));
-        viewportBox = { x: num(el, "x"), y: num(el, "y"), w: w, h: h };
+        // A nested <svg> without a usable width or height fills its parent (100%).
+        var w = length(el, "width", vp && vp.w), h = length(el, "height", vp && vp.h);
+        viewportBox = {
+          x: length(el, "x", vp && vp.w) || 0,
+          y: length(el, "y", vp && vp.h) || 0,
+          w: w >= 0 ? w : vp ? vp.w : NaN,
+          h: h >= 0 ? h : vp ? vp.h : NaN,
+        };
       } else if (tag === "symbol" && useSize) {
         viewportBox = useSize;
       }
       if (viewportBox) {
         var vb = parseViewBox(el);
+        vp = vb || (viewportBox.w > 0 && viewportBox.h > 0 ? viewportBox : vp);
         var t = [1, 0, 0, 1, viewportBox.x, viewportBox.y];
         if (vb && viewportBox.w > 0 && viewportBox.h > 0) {
           t = viewBoxTransform(vb, viewportBox.x, viewportBox.y, viewportBox.w, viewportBox.h, el.getAttribute("preserveAspectRatio"));
@@ -196,7 +249,7 @@
       }
 
       if (tag === "svg" || tag === "symbol" || CONTAINERS.has(tag)) {
-        for (var c = el.firstElementChild; c; c = c.nextElementSibling) walk(c, m, depth + 1, false, opacity, null);
+        for (var c = el.firstElementChild; c; c = c.nextElementSibling) walk(c, m, depth + 1, false, opacity, null, vp);
         return;
       }
 
@@ -207,11 +260,11 @@
         if (!target || target === el || target.contains(el)) return;
         var size = null;
         if (target.localName === "symbol") {
-          var uw = parseFloat(el.getAttribute("width")), uh = parseFloat(el.getAttribute("height"));
+          var uw = length(el, "width", vp && vp.w), uh = length(el, "height", vp && vp.h);
           var symbolBox = parseViewBox(target);
           size = { x: 0, y: 0, w: uw > 0 ? uw : symbolBox ? symbolBox.w : 0, h: uh > 0 ? uh : symbolBox ? symbolBox.h : 0 };
         }
-        walk(target, G.multiplyMatrix(m, [1, 0, 0, 1, num(el, "x"), num(el, "y")]), depth + 1, true, opacity, size);
+        walk(target, G.multiplyMatrix(m, [1, 0, 0, 1, num(el, "x"), num(el, "y")]), depth + 1, true, opacity, size, vp);
         return;
       }
 
@@ -247,7 +300,7 @@
     }
 
     try {
-      walk(live, G.IDENTITY, 0, false, 1, null);
+      walk(live, G.IDENTITY, 0, false, 1, null, parseViewBox(root));
     } finally {
       host.remove();
     }

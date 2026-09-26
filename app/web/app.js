@@ -153,7 +153,9 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
       var data = { settings: S, customPresets: state.customPresets };
-      if (state.doc && state.doc.source.length < 1500000) {
+      if (!state.doc) {
+        data.lastFile = null; // cleared on purpose: start empty next time, not with the sample
+      } else if (state.doc.source.length < 1500000) {
         data.lastFile = { name: state.doc.name, source: state.doc.source };
       }
       var json = JSON.stringify(data);
@@ -480,6 +482,10 @@
     e.preventDefault();
     var name = $("presetName").value.trim();
     if (!name) return;
+    if (Object.prototype.hasOwnProperty.call(PRESETS, name) || name === "__proto__") {
+      toast("“" + name + "” is a built-in preset. Choose another name.", true);
+      return;
+    }
     state.customPresets[name] = styleSnapshot();
     $("savePresetForm").hidden = true;
     buildPresets();
@@ -1257,20 +1263,31 @@
 
   var canvasEl = $("canvas");
   var shadow = canvasEl.attachShadow({ mode: "open" });
+  // Shadow DOM keeps the logo's own <style> rules from leaking into the app UI.
+  var shadowStyle = h("style", { text: ":host{display:block}svg{display:block}" });
 
   function render() {
     if (!state.doc) {
-      shadow.innerHTML = "";
+      shadow.replaceChildren();
       canvasEl.hidden = true;
       $("empty").hidden = false;
       $("stats").textContent = "";
+      $("viewToggle").hidden = true;
+      renderExplanation(null);
       return;
     }
     canvasEl.hidden = false;
     $("empty").hidden = true;
     var explanation = explainHover();
-    // Shadow DOM keeps the logo's own <style> rules from leaking into the app UI.
-    shadow.innerHTML = "<style>:host{display:block}svg{display:block}</style>" + buildSVG(explanation && explanation.svg);
+    // Parsed as XML, like the exported file, never as HTML: the HTML parser
+    // reads SVG markup differently and could turn parts of it into live HTML.
+    var svg = new DOMParser().parseFromString(buildSVG(explanation && explanation.svg), "image/svg+xml").documentElement;
+    if (svg.localName !== "svg" || svg.getElementsByTagName("parsererror").length) {
+      console.error("LogoGrid: preview SVG failed to parse");
+      shadow.replaceChildren(shadowStyle);
+    } else {
+      shadow.replaceChildren(shadowStyle, document.importNode(svg, true));
+    }
     applyZoom();
     renderStats();
     renderViewToggle();
@@ -1281,9 +1298,19 @@
     var r = showingRefined() ? state.refine.result : state.result;
     var el = $("stats");
     el.textContent = "";
-    [[r.lines.length, "guidelines"], [r.circles.length, "arcs"], [r.points.length, "points"]].forEach(function (s) {
-      var pill = h("span", { class: "stat" });
+    [[r.lines.length, "guidelines", "guidelines"], [r.circles.length, "arcs", "arcs"], [r.points.length, "points", "points"]].forEach(function (s) {
+      var hidden = !S.layers[s[2]].visible;
+      var pill = h(hidden ? "button" : "span", { class: "stat" + (hidden ? " off" : "") });
       pill.innerHTML = "<b>" + s[0] + "</b> " + s[1];
+      if (hidden) {
+        pill.type = "button";
+        pill.title = "Hidden. Click to show " + s[1] + ".";
+        pill.addEventListener("click", function () {
+          S.layers[s[2]].visible = true;
+          syncAll();
+          onChange("style");
+        });
+      }
       el.appendChild(pill);
     });
   }
@@ -1367,10 +1394,32 @@
     $("fileNotes").textContent = "";
     notes.forEach(function (note) { $("fileNotes").appendChild(h("li", { text: note })); });
     $("fileNotes").hidden = !notes.length;
+    $("clearBtn").hidden = false;
     document.querySelectorAll(".export .btn").forEach(function (b) { b.disabled = false; });
     post("title", { title: state.doc.name });
     if (!quiet) savePrefs();
     return true;
+  }
+
+  function clearLogo() {
+    if (!state.doc) return;
+    state.doc = null;
+    state.result = null;
+    state.canvas = null;
+    state.refine = null;
+    state.hover = null;
+    state.zoom = 1;
+    render();
+    updateLayerRows();
+    renderRefinePanel();
+    $("fileName").textContent = "No file";
+    $("fileDims").textContent = "Open or drop an SVG";
+    $("fileNotes").textContent = "";
+    $("fileNotes").hidden = true;
+    $("clearBtn").hidden = true;
+    document.querySelectorAll(".export .btn").forEach(function (b) { b.disabled = true; });
+    post("title", { title: "LogoGrid" });
+    savePrefs();
   }
 
   function openFile() {
@@ -1393,6 +1442,7 @@
   }
 
   $("openBtn").addEventListener("click", openFile);
+  $("clearBtn").addEventListener("click", clearLogo);
 
   var dragDepth = 0;
   window.addEventListener("dragenter", function (e) {
@@ -1593,6 +1643,7 @@
   window.LogoGrid = {
     loadSVG: function (text, name) { return loadSVG(text, name); },
     openFile: openFile,
+    clearLogo: clearLogo,
     exportSVG: exportSVG,
     exportPNG: exportPNG,
     copySVG: copySVG,
@@ -1623,7 +1674,8 @@
   document.querySelectorAll(".export .btn").forEach(function (b) { b.disabled = true; });
 
   var last = prefs.lastFile;
-  if (!(last && last.source && loadSVG(last.source, last.name, true))) {
+  // null means the logo was cleared, so open to the empty drop target.
+  if (last !== null && !(last && last.source && loadSVG(last.source, last.name, true))) {
     loadSVG(SAMPLE_SVG, "Sample mark.svg", true);
   }
   render();

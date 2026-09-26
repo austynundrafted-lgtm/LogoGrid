@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private let prefsKey = "LogoGridPrefs"
     private var window: NSWindow!
     private var webView: WKWebView!
@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var pendingFiles: [URL] = []
     private var updater: Updater!
     private var updateMenuItem: NSMenuItem!
+    private var recentMenu: NSMenu!
     private var checkedForUpdatesAtLaunch = false
 
     private var version: String {
@@ -149,6 +150,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     @objc func openDocument(_ sender: Any?) { showOpenPanel() }
 
+    @objc private func openRecent(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        loadFile(url)
+    }
+
+    // AppKit only fills in Open Recent for menus loaded from a nib, so this
+    // code-built menu lists the recent files itself each time it opens.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === recentMenu else { return }
+        menu.removeAllItems()
+        let urls = NSDocumentController.shared.recentDocumentURLs
+        for url in urls {
+            let item = NSMenuItem(title: url.lastPathComponent, action: #selector(openRecent(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = url
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+            menu.addItem(item)
+        }
+        if !urls.isEmpty { menu.addItem(.separator()) }
+        let clear = NSMenuItem(title: "Clear Menu", action: #selector(NSDocumentController.clearRecentDocuments(_:)), keyEquivalent: "")
+        clear.target = NSDocumentController.shared
+        clear.isEnabled = !urls.isEmpty
+        menu.addItem(clear)
+    }
+
     private func showOpenPanel() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.svg]
@@ -216,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     @objc private func exportSVG(_ sender: Any?) { callJS("window.LogoGrid.exportSVG()") }
     @objc private func exportPNG(_ sender: Any?) { callJS("window.LogoGrid.exportPNG()") }
     @objc private func copySVG(_ sender: Any?) { callJS("window.LogoGrid.copySVG()") }
+    @objc private func clearLogo(_ sender: Any?) { callJS("window.LogoGrid.clearLogo()") }
     @objc private func showAbout(_ sender: Any?) { callJS("window.LogoGrid.showAbout()") }
     @objc private func zoomIn(_ sender: Any?) { callJS("window.LogoGrid.zoomIn()") }
     @objc private func zoomOut(_ sender: Any?) { callJS("window.LogoGrid.zoomOut()") }
@@ -255,8 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         ])
 
         let recentItem = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
-        let recentMenu = NSMenu(title: "Open Recent")
-        recentMenu.addItem(item("Clear Menu", #selector(NSDocumentController.clearRecentDocuments(_:))))
+        recentMenu = NSMenu(title: "Open Recent")
+        recentMenu.delegate = self
         recentItem.submenu = recentMenu
 
         _ = submenu("File", [
@@ -267,6 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             item("Export PNG…", #selector(exportPNG(_:)), "e", [.command, .shift]),
             item("Copy SVG", #selector(copySVG(_:)), "c", [.command, .shift]),
             .separator(),
+            item("Clear Logo", #selector(clearLogo(_:))),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
         ])
 

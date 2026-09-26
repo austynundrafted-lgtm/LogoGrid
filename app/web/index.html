@@ -30,7 +30,12 @@
           <div class="file-name" id="fileName">No file</div>
           <div class="file-dims" id="fileDims">Open or drop an SVG</div>
         </div>
-        <button class="btn" id="openBtn">Open…</button>
+        <div class="file-actions">
+          <button class="btn" id="openBtn">Open…</button>
+          <button class="icon-btn" id="clearBtn" title="Clear logo" aria-label="Clear logo" hidden>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </div>
         <ul class="file-notes" id="fileNotes" hidden></ul>
       </div>
 

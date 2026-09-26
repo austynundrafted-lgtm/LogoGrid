@@ -135,6 +135,7 @@ button, input, select { font: inherit; color: inherit; margin: 0; }
   flex-shrink: 0;
 }
 .file-meta { min-width: 0; }
+.file-actions { display: flex; align-items: center; gap: var(--space-1); }
 .file-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-dims { color: var(--text-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .file-notes {
@@ -593,6 +594,10 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 5px; }
   white-space: nowrap;
 }
 .stat b { color: var(--text); font-weight: 600; }
+/* A layer that's switched off: its count stays, dimmed, and clicking shows it again. */
+.stat.off { border-style: dashed; background: transparent; opacity: 0.6; cursor: pointer; }
+.stat.off b { text-decoration: line-through; }
+.stat.off:hover { opacity: 1; color: var(--text); }
 
 .zoom {
   display: flex;
